@@ -217,3 +217,107 @@ Create one Grafana alert rule:
 5. HPA is not required in this Set B paper.
 6. Use the cluster's default StorageClass for PVC provisioning where available. If dynamic provisioning is unavailable, assess the PVC manifest and documented storage limitation fairly.
 7. Award marks for working, verifiable configurations rather than the mere presence of YAML files.
+
+---
+
+# Implementation & Verification (Student Submission)
+
+## Docker Images & Registry Links
+- **Backend Image:** `yashash1/food-backend:1.0.0` ([Docker Hub](https://hub.docker.com/r/yashash1/food-backend))
+- **Frontend Image:** `yashash1/food-frontend:1.0.0` ([Docker Hub](https://hub.docker.com/r/yashash1/food-frontend))
+
+### Build & Push Commands
+```powershell
+docker build -t yashash1/food-backend:1.0.0 ./backend
+docker build -t yashash1/food-frontend:1.0.0 ./frontend
+docker push yashash1/food-backend:1.0.0
+docker push yashash1/food-frontend:1.0.0
+```
+
+---
+
+## Kubernetes Deployment (Q1)
+All standard Kubernetes manifests are in `k8s/`:
+- `k8s/00-namespace.yaml`: `food-ordering` Namespace
+- `k8s/01-configmap.yaml`: `food-config` (`DB_HOST`, `DB_PORT`, `DB_NAME`, `SERVER_PORT`, `SPRING_DATASOURCE_URL`)
+- `k8s/02-secret.yaml`: `mysql-secret` (MySQL & Spring Boot datasource credentials)
+- `k8s/03-database-pvc.yaml`: `mysql-pvc` (`1Gi`, `ReadWriteOnce`, default `standard` StorageClass)
+- `k8s/04-database.yaml`: `mysql:8.0` Deployment + `ClusterIP` Service (`mysql:3306`)
+- `k8s/05-backend.yaml`: Backend Deployment (CPU/memory requests & limits, `/health` liveness & readiness probes) + `ClusterIP` Service (`backend:8080`)
+- `k8s/06-frontend.yaml`: Frontend Deployment (CPU/memory requests & limits) + `NodePort` Service (`30080`)
+- `k8s/07-ingress.yaml`: `food-ordering-ingress` routing `/` to `frontend:80`
+
+### Deploy & Verify Commands
+```powershell
+kubectl apply -f k8s/
+kubectl get pods,svc,pvc -n food-ordering
+```
+
+### Application URLs
+- **Frontend (NodePort / Port-Forward):** `http://localhost:30080` or `kubectl port-forward -n food-ordering svc/frontend 8081:80` → `http://localhost:8081`
+- **Backend Health & Metrics:** `kubectl port-forward -n food-ordering svc/backend 8082:8080` → `http://localhost:8082/health` and `http://localhost:8082/actuator/prometheus`
+
+---
+
+## Monitoring, PromQL & Grafana (Q2)
+
+### Deploy Prometheus & Grafana
+```powershell
+kubectl apply -f prometheus/k8s-monitoring.yaml
+kubectl get pods -n monitoring
+kubectl port-forward -n monitoring svc/prometheus 9090:9090
+kubectl port-forward -n monitoring svc/grafana 3000:3000
+```
+- **Prometheus UI:** `http://localhost:9090` (scrape config in `prometheus/prometheus.yml` targeting `backend.food-ordering.svc.cluster.local:8080/actuator/prometheus`)
+- **Grafana UI:** `http://localhost:3000` (`admin` / `admin`, Prometheus pre-configured as default data source)
+
+### PromQL Queries & Explanations
+1. **HTTP Request Rate:**
+   ```promql
+   sum(rate(http_server_requests_seconds_count[5m]))
+   ```
+   Calculates the total per-second rate of incoming HTTP requests across all endpoints over a 5-minute window.
+
+2. **HTTP Response Latency:**
+   ```promql
+   sum(rate(http_server_requests_seconds_sum[5m])) / sum(rate(http_server_requests_seconds_count[5m]))
+   ```
+   *(Adapted per Examiner Note 3 from `histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket[5m])))` because the starter Spring Boot `application.properties` exposes Micrometer summary metrics `_sum`/`_count` without histogram buckets enabled.)* Computes average request duration in seconds over a 5-minute window.
+
+3. **HTTP 5xx Response Rate:**
+   ```promql
+   sum(rate(http_server_requests_seconds_count{status=~"5.."}[5m]))
+   ```
+   Measures the per-second rate of HTTP `5xx` server errors (`Empty query result` indicates zero 5xx errors).
+
+4. **Backend Pod Availability:**
+   ```promql
+   up{job="food-ordering-spring"}
+   ```
+   *(Note per Examiner Note 4: `kube-state-metrics` is not deployed in this manual monitoring setup, so `up{job="food-ordering-spring"}` is used to verify backend pod availability and scrape readiness = `1`.)*
+
+### Grafana Dashboard & Alert Rule
+- **Dashboard:** `Food Ordering Application Performance` (exported to `grafana-dashboard.json`)
+- **Alert Rule:** `High Backend Latency` in folder `food-ordering` / group `latency-alerts` (`1m` evaluation interval, `2m` pending period)
+- **Alert Query (with minimum-traffic guard to prevent false alerts at 0 traffic):**
+  ```promql
+  (sum(rate(http_server_requests_seconds_sum[5m])) / sum(rate(http_server_requests_seconds_count[5m]))) and (sum(rate(http_server_requests_seconds_count[5m])) > 0.01)
+  ```
+  Condition: `IS ABOVE 1` (1 second). Demonstrated `Firing` via a controlled test threshold (`0.0001`).
+
+---
+
+## Screenshots Evidence (`screenshots/`)
+1. `screenshots/01-docker-images.png` — Built Docker images
+2. `screenshots/02-docker-push.png` — Pushed images to Docker Hub
+3. `screenshots/03-k8s-pods-svc-pvc.png` — Running Pods, Services, and Bound PVC
+4. `screenshots/04-frontend-demo-order.png` — Frontend menu and demo order confirmation
+5. `screenshots/05-actuator-prometheus.jpg` — Spring Boot `/actuator/prometheus` endpoint
+6. `screenshots/06-prometheus-targets-up.png` — Prometheus `food-ordering-spring` target `UP`
+7. `screenshots/07-promql-request-rate.png` — PromQL HTTP request rate graph
+8. `screenshots/08-promql-response-latency.png` — PromQL HTTP response latency graph
+9. `screenshots/09-promql-5xx-rate.png` — PromQL HTTP 5xx error rate
+10. `screenshots/10-grafana-dashboard.png` — Grafana `Food Ordering Application Performance` dashboard
+11. `screenshots/11-grafana-alert-firing.jpg` — Grafana alert rule `Firing` test demonstration
+12. `screenshots/12-grafana-alert-saved.png` — Saved Grafana alert rule status
+
